@@ -18,6 +18,7 @@ import {
   IconChevronLeft,
   IconHeart,
   IconLyrics,
+  IconMic,
   IconMore,
   IconPause,
   IconPlay,
@@ -32,6 +33,10 @@ export function PlayerScreen() {
     currentSong,
     isPlaying,
     isLoading,
+    isKaraokeMode,
+    karaokeError,
+    toggleKaraoke,
+    dismissKaraokeError,
     togglePlay,
     playNext,
     playPrevious,
@@ -72,7 +77,9 @@ export function PlayerScreen() {
             >
               <IconChevronLeft className="w-6 h-6" />
             </BackButton>
-            <p className="text-xs font-medium text-white/60 tracking-widest">{isLoading ? '加载中' : '正在播放'}</p>
+            <p className={`text-xs font-medium tracking-widest ${isKaraokeMode ? 'text-[#FD3359]' : 'text-white/60'}`}>
+              {isLoading ? '加载中' : isKaraokeMode ? '伴奏中' : '正在播放'}
+            </p>
             <button type="button" onClick={() => setMenuOpen(true)} className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 transition-colors" aria-label="更多">
               <IconMore className="w-5 h-5 text-white/70" />
             </button>
@@ -124,7 +131,32 @@ export function PlayerScreen() {
                 <PlayModeIcon mode={playMode} className="w-6 h-6" />
               </PlayerModeButton>
             </div>
-            <div className="flex items-center justify-between text-sm">
+            {karaokeError ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                <span>{karaokeError}</span>
+                <button
+                  type="button"
+                  onClick={dismissKaraokeError}
+                  className="shrink-0 text-red-200/70 hover:text-red-100"
+                  aria-label="关闭伴奏提示"
+                >
+                  ×
+                </button>
+              </div>
+            ) : null}
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <button
+                type="button"
+                onClick={toggleKaraoke}
+                disabled={isLoading}
+                className={`flex items-center gap-2 transition-colors disabled:opacity-50 ${
+                  isKaraokeMode ? 'text-[#FD3359] hover:text-[#ff6b8a]' : 'text-white/50 hover:text-white/80'
+                }`}
+                aria-label={isKaraokeMode ? '切回原唱' : '开启伴奏'}
+              >
+                <IconMic className="w-5 h-5" />
+                <span>{isKaraokeMode ? '原唱' : '伴奏'}</span>
+              </button>
               <button
                 type="button"
                 onClick={openLyrics}

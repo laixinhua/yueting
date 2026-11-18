@@ -40,6 +40,11 @@ interface PlayerContextValue {
   isLoading: boolean
   error: string | null
   dismissError: () => void
+  /** 伴奏（人声消除）是否开启 */
+  isKaraokeMode: boolean
+  karaokeError: string | null
+  toggleKaraoke: () => void
+  dismissKaraokeError: () => void
   togglePlay: () => void
   playNext: () => void
   playPrevious: () => void
@@ -403,6 +408,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     audio.reportError(null)
   }, [audio])
 
+  const toggleKaraoke = useCallback(() => {
+    void audio.setKaraokeMode(!audio.karaokeMode)
+  }, [audio])
+
+  const dismissKaraokeError = useCallback(() => {
+    audio.clearKaraokeError()
+  }, [audio])
+
   const cyclePlayMode = useCallback(() => {
     const next = nextPlayMode(playModeRef.current)
     setPlayMode(next)
@@ -691,6 +704,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       isLoading: audio.isLoading,
       error: audio.error,
       dismissError,
+      isKaraokeMode: audio.karaokeMode,
+      karaokeError: audio.karaokeError,
+      toggleKaraoke,
+      dismissKaraokeError,
       togglePlay,
       playNext,
       playPrevious,
@@ -737,6 +754,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audio.isLoading,
       audio.error,
       dismissError,
+      audio.karaokeMode,
+      audio.karaokeError,
+      toggleKaraoke,
+      dismissKaraokeError,
       togglePlay,
       playNext,
       playPrevious,

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { Playback } from '../plugins/playback'
+import { KaraokeAudioGraph } from '../audio/karaokeWorklet'
+import { getKaraokeBlobUrl, isKaraokeBlobUrl, isLocalAudioSource, releaseKaraokeBlobUrl } from '../utils/karaokeAudioSource'
 import { markNeteaseAudioUrlWarmed, setMainPlaybackState } from '../utils/neteaseSong'
 
 function sleep(ms: number) {
@@ -67,6 +69,14 @@ export function useAudioPlayer() {
   const [isPlaying, setIsPlaying] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** 伴奏（人声消除）状态：true 时 audio 挂 Worklet，音源为同源 Blob */
+  const [karaokeMode, setKaraokeModeState] = useState(false)
+  const [karaokeError, setKaraokeError] = useState<string | null>(null)
+  const karaokeGraphRef = useRef<KaraokeAudioGraph | null>(null)
+  const karaokeModeRef = useRef(false)
+  const karaokeSwitchGenRef = useRef(0)
+  const originalSrcRef = useRef('')
+  const activeBlobUrlRef = useRef<string | null>(null)
   /** 同一播放尝试只上报一次错误，避免「该歌曲暂无法播放」与「网络错误」叠加成两条提示 */
   const errorShownSessionRef = useRef(false)
 
@@ -94,6 +104,12 @@ export function useAudioPlayer() {
     audio.pause()
     audio.removeAttribute('src')
     audio.load()
+    if (activeBlobUrlRef.current) {
+      releaseKaraokeBlobUrl(activeBlobUrlRef.current)
+      activeBlobUrlRef.current = null
+    }
+    originalSrcRef.current = ''
+    karaokeGraphRef.current?.setEnabled(false)
     endedSrcRef.current = ''
     pendingAutoplayRef.current = false
     intendedPlayingRef.current = false
@@ -282,9 +298,11 @@ export function useAudioPlayer() {
       pendingAutoplayRef.current = false
       intendedPlayingRef.current = true
       const src = audio.currentSrc || audio.src
-      if (src) {
-        markNeteaseAudioUrlWarmed(src)
-        setMainPlaybackState(true, src)
+      // 伴奏时 audio.src 是 blob:，预热和原生保活要用原始 CDN 地址。
+      const effectiveSrc = isKaraokeBlobUrl(src) ? originalSrcRef.current || src : src
+      if (effectiveSrc) {
+        markNeteaseAudioUrlWarmed(effectiveSrc)
+        setMainPlaybackState(true, effectiveSrc)
       }
       scheduleNativeTrackEnd(audio)
       syncNativeKeepAlive(true)
@@ -432,6 +450,18 @@ export function useAudioPlayer() {
     }
   }, [cancelNativeTrackEnd, checkEndedAfterResume, fireEndedOnce, maybeFireNearEnd, resetElement, scheduleNativeTrackEnd, syncNativeKeepAlive, syncPlaybackProgress, tryResumePlayback])
 
+  // 仅卸载时释放 Web Audio 链路；不能放进主 effect 的依赖，否则切歌状态变化会误关伴奏。
+  useEffect(() => {
+    return () => {
+      karaokeGraphRef.current?.dispose()
+      karaokeGraphRef.current = null
+      if (activeBlobUrlRef.current) {
+        releaseKaraokeBlobUrl(activeBlobUrlRef.current)
+        activeBlobUrlRef.current = null
+      }
+    }
+  }, [])
+
   useEffect(() => {
     const audio = audioRef.current
     if (!audio || !isPlaying || document.hidden) {
@@ -476,6 +506,28 @@ export function useAudioPlayer() {
     const audio = audioRef.current
     if (!audio) return false
 
+    // 伴奏模式下切歌：继续用 Blob 音源，保证 Worklet 链路不断、伴奏状态跨歌保持。
+    let playbackSrc = url
+    if (karaokeModeRef.current) {
+      if (isLocalAudioSource(url)) {
+        // 本地文件同源，直接播原地址，Worklet 继续生效，无需下载转 Blob。
+        activeBlobUrlRef.current = null
+        originalSrcRef.current = ''
+        playbackSrc = url
+      } else {
+        try {
+          playbackSrc = await getKaraokeBlobUrl(url)
+          activeBlobUrlRef.current = playbackSrc
+          originalSrcRef.current = url
+        } catch {
+          karaokeModeRef.current = false
+          setKaraokeModeState(false)
+          karaokeGraphRef.current?.setEnabled(false)
+          setKaraokeError('伴奏音源加载失败，已切回原唱')
+        }
+      }
+    }
+
     cancelNativeTrackEnd()
     const gen = ++loadGenRef.current
     endedSrcRef.current = ''
@@ -488,7 +540,7 @@ export function useAudioPlayer() {
     lastUiTimeRef.current = 0
 
     audio.pause()
-    audio.src = url
+    audio.src = playbackSrc
     audio.load()
 
     if (!autoplay) {
@@ -674,12 +726,137 @@ export function useAudioPlayer() {
     [resetElement, commitError],
   )
 
+  /**
+   * 切换伴奏 / 原唱。
+   * 开启：建 Web Audio 链路 → 原生 HTTP 取同歌曲 Blob → 换 src → 恢复进度 → Worklet 生效。
+   * 关闭：Worklet 旁路 → 换回原始 CDN src → 恢复进度。
+   */
+  const setKaraokeMode = useCallback(
+    async (enabled: boolean): Promise<boolean> => {
+      const audio = audioRef.current
+      if (!audio || !audio.src) return false
+      if (karaokeModeRef.current === enabled) return true
+
+      const switchGen = ++karaokeSwitchGenRef.current
+      const wasPlaying = !audio.paused || intendedPlayingRef.current
+      const resumeAt = Number.isFinite(audio.currentTime) ? audio.currentTime : 0
+      // 注意：本地歌同样以 blob: URL 播放（非伴奏 Blob），不能见 blob 就排除；
+      // 伴奏恢复场景已由 originalSrcRef 优先兜底，这里直接取当前 src 即可。
+      const sourceUrl = originalSrcRef.current || audio.src
+
+      const resumeIfNeeded = async () => {
+        if (!wasPlaying) return
+        intendedPlayingRef.current = true
+        pendingAutoplayRef.current = true
+        try {
+          await audio.play()
+          pendingAutoplayRef.current = false
+        } catch (err) {
+          if (!isAutoplayBlocked(err)) throw err
+        }
+      }
+
+      const restorePlayback = async (src: string) => {
+        audio.pause()
+        audio.src = src
+        audio.load()
+        endedSrcRef.current = ''
+        const ready = await waitUntilCanPlay(audio, loadGenRef.current)
+        if (!ready) throw new Error('RESTORE_LOAD_FAILED')
+        if (Number.isFinite(audio.duration) && resumeAt > 0) {
+          audio.currentTime = Math.min(resumeAt, Math.max(0, audio.duration - 0.1))
+        }
+        await resumeIfNeeded()
+      }
+
+      try {
+        if (enabled) {
+          if (!sourceUrl) throw new Error('NO_SOURCE_URL')
+          if (!karaokeGraphRef.current) karaokeGraphRef.current = new KaraokeAudioGraph()
+          await karaokeGraphRef.current.attach(audio)
+          if (switchGen !== karaokeSwitchGenRef.current) return false
+          await karaokeGraphRef.current.resume()
+
+          if (isLocalAudioSource(sourceUrl)) {
+            // 本地文件与 WebView 同源：不换源、不下载，直接启用 Worklet，播放无感切换。
+            originalSrcRef.current = ''
+            activeBlobUrlRef.current = null
+            karaokeGraphRef.current.setEnabled(true)
+            await resumeIfNeeded()
+          } else {
+            const blobUrl = await getKaraokeBlobUrl(sourceUrl)
+            if (switchGen !== karaokeSwitchGenRef.current) {
+              releaseKaraokeBlobUrl(blobUrl)
+              return false
+            }
+
+            audio.pause()
+            if (activeBlobUrlRef.current && activeBlobUrlRef.current !== blobUrl) {
+              releaseKaraokeBlobUrl(activeBlobUrlRef.current)
+            }
+            originalSrcRef.current = sourceUrl
+            activeBlobUrlRef.current = blobUrl
+            audio.src = blobUrl
+            audio.load()
+            endedSrcRef.current = ''
+            const ready = await waitUntilCanPlay(audio, loadGenRef.current)
+            if (!ready || switchGen !== karaokeSwitchGenRef.current) throw new Error('BLOB_LOAD_FAILED')
+            if (Number.isFinite(audio.duration) && resumeAt > 0) {
+              audio.currentTime = Math.min(resumeAt, Math.max(0, audio.duration - 0.1))
+            }
+
+            karaokeGraphRef.current.setEnabled(true)
+            await resumeIfNeeded()
+          }
+        } else {
+          karaokeGraphRef.current?.setEnabled(false)
+          const blobUrl = activeBlobUrlRef.current
+          // 仅远程音源换过 Blob 才需要恢复原地址；本地歌 src 未变，直接旁路即可。
+          if (blobUrl && sourceUrl) await restorePlayback(sourceUrl)
+          activeBlobUrlRef.current = null
+          originalSrcRef.current = ''
+          if (blobUrl) releaseKaraokeBlobUrl(blobUrl)
+        }
+
+        karaokeModeRef.current = enabled
+        setKaraokeModeState(enabled)
+        setKaraokeError(null)
+        return true
+      } catch (err) {
+        console.error('[karaoke] setKaraokeMode failed:', err)
+        if (switchGen !== karaokeSwitchGenRef.current) return false
+        karaokeGraphRef.current?.setEnabled(false)
+        const currentSrc = audio.currentSrc || audio.src
+        activeBlobUrlRef.current = null
+        if (sourceUrl && (isKaraokeBlobUrl(currentSrc) || !enabled)) {
+          try {
+            await restorePlayback(sourceUrl)
+          } catch {
+            /* 已尽力恢复原唱，保留错误提示让用户手动重试 */
+          }
+        }
+        originalSrcRef.current = ''
+        karaokeModeRef.current = false
+        setKaraokeModeState(false)
+        setKaraokeError(
+          enabled ? '伴奏开启失败，请检查网络后重试' : '已退出伴奏，若播放中断请重新点击播放',
+        )
+        return false
+      }
+    },
+    [waitUntilCanPlay],
+  )
+
   return {
     currentTime,
     duration,
     isPlaying,
     isLoading,
     error,
+    karaokeMode,
+    karaokeError,
+    setKaraokeMode,
+    clearKaraokeError: () => setKaraokeError(null),
     load,
     play,
     pause,
