@@ -11,6 +11,8 @@ export interface LyricLine {
   start: number
   end: number
   chars: LyricChar[]
+  /** true：chars 来自真实逐字时间戳（klyric/KRC）；false/undefined：按字数均分的降级时间 */
+  wordTimed?: boolean
 }
 
 export interface LyricTrack {
@@ -19,4 +21,6 @@ export interface LyricTrack {
   timeline: 'lrc' | 'estimated'
   /** LRC [offset:±ms] 换算成秒，正值表示歌词整体延后 */
   offsetSec?: number
+  /** 整轨是否含真实逐字时间戳 */
+  wordTimed?: boolean
 }

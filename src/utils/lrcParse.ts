@@ -1,5 +1,6 @@
 import type { LyricLine, LyricTrack } from '../types/lyrics'
 import { buildCharTimings } from './lyricsTiming'
+import { parseLrcWithKaraoke } from './karaokeLrc'
 
 const META_LINE =
   /^(作词|作曲|编曲|制作|和声|吉他|贝斯|鼓|录音|混音|发行|推广|SP|和声编写|录音工程|录音助理)/
@@ -75,6 +76,11 @@ export function lrcRowsToTrack(
 }
 
 export function parseLrcToTrack(lrc: string, songDuration: number): LyricTrack | null {
+  // 若上游给的是带逐字标签的增强 LRC（klyric/KRC），优先走逐字解析；
+  // 否则保持原标准 LRC 行为（行级时间 + 按字数均分的假逐字）。
+  const karaoke = parseLrcWithKaraoke(lrc, songDuration)
+  if (karaoke) return karaoke
+
   const offsetSec = parseLrcOffsetSec(lrc)
   return lrcRowsToTrack(parseLrcRows(lrc), songDuration, offsetSec)
 }

@@ -88,9 +88,37 @@ export function getVocalEnd(line: LyricLine): number {
   return line.start + Math.min(vocalSpan, span * 0.96)
 }
 
+/**
+ * 真实逐字时间下的 0~1 进度：按 chars 的真实 start/end 插值。
+ * 返回 null 表示该行无真实逐字时间，调用方走均分降级。
+ */
+function realWordProgress(line: LyricLine, time: number): number | null {
+  if (!line.wordTimed || !line.chars.length) return null
+  const chars = line.chars
+  const n = chars.length
+
+  if (time <= chars[0]!.start) return 0
+  const last = chars[n - 1]!
+  if (time >= last.end) return 1
+
+  for (let i = 0; i < n; i++) {
+    const c = chars[i]!
+    if (time < c.start) return i / n
+    if (time <= c.end) {
+      const dur = c.end - c.start
+      const within = dur > 0 ? (time - c.start) / dur : 1
+      return (i + within) / n
+    }
+  }
+  return 1
+}
+
 /** 当前行 0~1 播放进度，用于从左到右平滑高亮 */
 export function getLineProgress(line: LyricLine, time: number): number {
   if (time <= line.start) return 0
+
+  const wordProgress = realWordProgress(line, time)
+  if (wordProgress !== null) return wordProgress
 
   const vocalEnd = getVocalEnd(line)
   if (time >= vocalEnd) return 1
