@@ -22,9 +22,13 @@ import type { Playlist, Song } from '../types'
 
 function getGreeting() {
   const hour = new Date().getHours()
-  if (hour < 12) return '早上好'
+  if (hour < 5) return '夜深了'
+  if (hour < 9) return '早上好'
+  if (hour < 12) return '上午好'
+  if (hour < 14) return '中午好'
   if (hour < 18) return '下午好'
-  return '晚上好'
+  if (hour < 23) return '晚上好'
+  return '夜深了'
 }
 
 export function HomeScreen() {
@@ -60,6 +64,12 @@ export function HomeScreen() {
   const [neteaseChart, setNeteaseChart] = useState<(typeof NETEASE_CHARTS)[number] | null>(null)
   const [neteaseDaily, setNeteaseDaily] = useState<{ id: number; title: string; gradient: string } | null>(null)
   const [neteaseAlbum, setNeteaseAlbum] = useState<{ id: number; title: string; gradient: string } | null>(null)
+  // 问候语跟随系统时间，每分钟自检一次，跨过整点后无需重进页面即自动更新。
+  const [greeting, setGreeting] = useState(getGreeting)
+  useEffect(() => {
+    const timer = window.setInterval(() => setGreeting(getGreeting()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   useNeteaseHomePrefetch(dailyPlaylists, featuredAlbums)
 
@@ -79,7 +89,7 @@ export function HomeScreen() {
   return (
     <div className="pb-4 min-w-0">
       <header className="px-4 pt-12 pb-6">
-        <p className="text-sm text-white/50">{getGreeting()}</p>
+        <p className="text-sm text-white/50">{greeting}</p>
         <h1 className="text-2xl font-bold text-white mt-0.5">发现</h1>
       </header>
 
